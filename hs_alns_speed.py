@@ -1478,7 +1478,8 @@ DEFAULT_CFG = dict(kmax=None, reset=150, T0=0.01, ghost=1.0, segment=True, desce
                    pad=1e-5, row_win=3, row_both=True,   # [E159 기준값] kick·blink·pad·row_win·row_both
                    workers=1,                           # 교수님 피드백 반영: 병렬 없이 순수 단일 프로세스 실행
                    ensemble=True, diff_order=False, hs_init=None,
-                   stag_handoff=True)                   # [C1 확정] 주현님 순수 동적 정체 전환 (체인 0 정체 시 체인 1에 시간 이양)
+                   stag_handoff=True,
+                   lp_mid=0, lp_gap=1.0, lp_steps=2, lp_delta=6.0)   # lp_mid: 탐색 도중 LP 압축 (0=끔, 1=최선해 갱신 시, 2=+정체 재출발 시)                   # [C1 확정] 주현님 순수 동적 정체 전환 (체인 0 정체 시 체인 1에 시간 이양)
 
 
 def _harmonic_spectral_targets(inst, flip_orth=False, orth_scale=0.22, alpha_adapt=False):
@@ -1891,6 +1892,10 @@ class Solver:
                     score[op] += 3
                     last_imp = it
                     self.say(f"it {it}: 최선 {nv:.2f} (교환)")
+                    if cfg["lp_mid"] >= 1:
+                        new, nv = self.lp_inject(new, nv)
+                        if nv < self.best_val - 1e-9:
+                            self.best_val, self.best = nv, new.copy()
                     self._reinforce(new)
                 if nv < cur_val - 1e-9 or rng.random() < math.exp(-(nv - cur_val) / T):
                     if nv < cur_val - 1e-9:
@@ -1937,6 +1942,10 @@ class Solver:
                 score[op] += 3
                 last_imp = it
                 self.say(f"it {it}: 최선 {nv:.2f} (op {op}, k {k})")
+                if cfg["lp_mid"] >= 1:
+                    new, nv = self.lp_inject(new, nv)
+                    if nv < self.best_val - 1e-9:
+                        self.best_val, self.best = nv, new.copy()
                 self._reinforce(new)
             if nv < cur_val - 1e-9 or rng.random() < math.exp(-(nv - cur_val) / T):
                 if nv < cur_val - 1e-9:
@@ -1948,6 +1957,11 @@ class Solver:
                 self.tau = 0.9 * self.tau + 0.1          # 증발 (하한 유지)
             if it - last_imp > cfg["reset"]:                   # 정체 → 최선해에서 재출발
                 cur, cur_val = self.best.copy(), self.best_val
+                if cfg["lp_mid"] >= 2:                         # 정체 시 최선해를 LP 로 압축한 뒤 재출발
+                    lb, lv = self.lp_inject(self.best, self.best_val, force=True)
+                    if lv < self.best_val - 1e-9:
+                        self.best_val, self.best = lv, lb.copy()
+                        cur, cur_val = lb.copy(), lv
                 if cfg["kick"] > 0:                            # [12/01 실험] 최선해를 크게 흔든 뒤 출발 (같은 골짜기 반복 방지)
                     kk = max(2, min(G - 1, math.ceil(cfg["kick"] * G)))
                     kick = self.best.copy()
@@ -1963,6 +1977,36 @@ class Solver:
                 last_imp = it
         self.say(f"LNS {it}회, 디코딩 {self.ins.ndec}회, 최선 {self.best_val:.2f}")
         return self.best, self.best_val
+
+    def lp_inject(self, lay, val, force=False):
+        """탐색 도중 가벼운 LP 압축(1~cfg['lp_steps']스텝). 개선되고 독립 검사 위반 0 일 때만 채택."""
+        cfg = self.cfg
+        now = time.perf_counter()
+        if not (cfg["lp"] and HAVE_SCIPY) or self.time_left() < self._reserve + 0.5:
+            return lay, val
+        if not force and now - getattr(self, "_lp_last", 0.0) < cfg["lp_gap"]:
+            return lay, val
+        self._lp_last = now
+        self.lp_calls = getattr(self, "lp_calls", 0) + 1
+        cand, cv = lay, val
+        for _ in range(int(cfg["lp_steps"])):
+            try:
+                new = lp_step(self.I, cand, cfg["lp_delta"])
+            except Exception:
+                new = None
+            if new is None:
+                self.lp_fail = getattr(self, "lp_fail", 0) + 1
+                break
+            nv = new.total()
+            if nv < cv - 1e-6 and not check_rows(self.I, layout_rows(self.I, new)):
+                cand, cv = new, nv
+            else:
+                break
+        self.lp_time = getattr(self, "lp_time", 0.0) + time.perf_counter() - now
+        if cv < val - 1e-9:
+            self.lp_gain = getattr(self, "lp_gain", 0.0) + val - cv
+            self.lp_hit = getattr(self, "lp_hit", 0) + 1
+        return cand, cv
 
     def swap_move(self, cur):
         I, rng = self.I, self.rng
