@@ -1475,7 +1475,7 @@ class Inserter:
 # =====================================================================
 DEFAULT_CFG = dict(kmax=None, reset=150, T0=0.01, ghost=1.0, segment=True, descent_p=0.7, lp=True,
                    cons_frac=0.05, tau=True, swap=True, chains=2, kick=0.0, blink=0.0,
-                   pad=0.0, row_win=3, row_both=True,   # [E159 기준값] kick·blink·pad·row_win·row_both
+                   pad=1e-5, row_win=3, row_both=True,   # [E159 기준값] kick·blink·pad·row_win·row_both
                    workers=1,                           # 교수님 피드백 반영: 병렬 없이 순수 단일 프로세스 실행
                    ensemble=True, diff_order=False, hs_init=None,
                    stag_handoff=True)                   # [C1 확정] 주현님 순수 동적 정체 전환 (체인 0 정체 시 체인 1에 시간 이양)
@@ -2011,7 +2011,7 @@ try:
 except Exception:
     HAVE_SCIPY = False
 
-PADL = 2e-4  # 소수 4자리 반올림(최대 5e-5) 후에도 경계/기둥/버퍼 위반이 절대 생기지 않는 안전 여유
+PADL = 1e-5  # CSV 소수 6자리 반올림(좌표당 최대 5e-7, 간격당 최대 1e-6) 후에도 위반이 없도록 하는 여유
 
 
 def lp_step(inst, lay, delta=6.0):
