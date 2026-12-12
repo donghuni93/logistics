@@ -1617,6 +1617,7 @@ DEFAULT_CFG = dict(kmax=None, reset=350, T0=0.01, ghost=1.0, segment=True, desce
                    workers=1,                           # 교수님 피드백 반영: 병렬 없이 순수 단일 프로세스 실행
                    ensemble=True, diff_order=False, hs_init=None,
                    beam=1, beam_m=3, beam_p=1.0, beam_kmax=99, beam_score="exact",   # [빔 복구] beam=1 이면 원본과 같음
+                   dq=False, dq_r=25.0,                                               # [Dirty-Queue 국소탐색] False 면 원본과 같음
                    )
 
 
@@ -1771,6 +1772,8 @@ class Solver:
 
     # ---- 국소탐색: 그룹을 하나씩 빼서 최선 위치로 다시 넣기 ----
     def descent(self, lay, groups=None, max_pass=50):
+        if self.cfg.get("dq"):
+            return self.descent_dq(lay, groups, max_pass)
         I = self.I
         cur = lay.total()
         for _ in range(max_pass):
@@ -1796,6 +1799,54 @@ class Solver:
                 lay.restore_g(g, saved)
             if not improved:
                 break
+        return lay, cur
+
+    # ---- [Dirty-Queue 국소탐색] 바뀐 그룹의 이웃만 다시 검사 (Gemini 제안 검증용) ----
+    def descent_dq(self, lay, groups=None, max_pass=50):
+        """원본 descent 는 개선이 없는 바퀴를 한 번 더 전수 검사해야 멈춘다.
+        여기서는 큐에 든 그룹만 재삽입하고, 그룹이 실제로 옮겨지면 그 그룹의
+        물동량 이웃과 공간 이웃(버퍼 외접 사각형 L1 간격 <= dq_r * 공장 크기 비례)만 큐에 다시 넣는다.
+        재삽입 횟수 상한 = max_pass * 처음 큐 길이 (원본의 바퀴 수 상한과 같은 규모)."""
+        I = self.I
+        cur = lay.total()
+        init = list(range(I.G)) if groups is None else list(groups)
+        self.rng.shuffle(init)
+        queue = list(init)
+        inq = set(queue)
+        cap = max_pass * max(1, len(init))
+        R = self.cfg.get("dq_r", 25.0) * min(I.X, I.Y) / REF_SHORT_SIDE
+        pops = 0
+        while queue and pops < cap:
+            if self.time_left() < 0.3:
+                break
+            g = queue.pop(0)
+            inq.discard(g)
+            pops += 1
+            saved = lay.save_g(g)
+            lay.remove(g)
+            cands = self.ins.candidates(lay, g, keep=1)
+            moved = False
+            if cands:
+                _, ct, cc, cpos = cands[0]
+                if not (ct == saved[0] and abs(cc - saved[1]) < 1e-12
+                        and all(abs(a - b) < 1e-12 for a, b in zip(cpos, saved[2]))):
+                    lay.set(g, ct, cc, cpos)
+                    new = lay.total()
+                    if new < cur - 1e-9:
+                        cur = new
+                        moved = True
+            if not moved:
+                lay.restore_g(g, saved)
+                continue
+            bg = lay.bb[g]
+            for q in range(I.G):
+                if q == g or q in inq:
+                    continue
+                bq = lay.bb[q]
+                gap = max(0.0, bq[0] - bg[1], bg[0] - bq[1]) + max(0.0, bq[2] - bg[3], bg[2] - bq[3])
+                if I.rel[g, q] > 0 or gap <= R:
+                    queue.append(q)
+                    inq.add(q)
         return lay, cur
 
     # ---- 파괴 연산자 ----

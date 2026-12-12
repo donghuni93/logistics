@@ -23,6 +23,11 @@ CONFIGS = {
     "b3m3_k6":     dict(beam=3, beam_m=3, beam_kmax=6),
     "b4m4_k4":     dict(beam=4, beam_m=4, beam_kmax=4),
     "b3m3_k4_d04": dict(beam=3, beam_m=3, beam_kmax=4, descent_p=0.4),
+    # [Gemini 검토 실험]
+    "rw_all":      dict(row_win=None),                                   # 줄 디코더 후보 창 무제한 (1D 디코더 누락 주장 대리 검증)
+    "k4_rw_all":   dict(beam=3, beam_m=3, beam_kmax=4, row_win=None),
+    "dq":          dict(dq=True),                                        # Dirty-Queue 국소탐색
+    "k4_dq":       dict(beam=3, beam_m=3, beam_kmax=4, dq=True),
 }
 
 
