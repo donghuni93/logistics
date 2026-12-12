@@ -19,6 +19,10 @@ CONFIGS = {
     "b3m3_ghost":  dict(beam=3, beam_m=3, beam_score="ghost"),
     "b3m3_p30":    dict(beam=3, beam_m=3, beam_p=0.3),
     "b3m3_k4":     dict(beam=3, beam_m=3, beam_kmax=4),
+    "b3m3_k3":     dict(beam=3, beam_m=3, beam_kmax=3),
+    "b3m3_k6":     dict(beam=3, beam_m=3, beam_kmax=6),
+    "b4m4_k4":     dict(beam=4, beam_m=4, beam_kmax=4),
+    "b3m3_k4_d04": dict(beam=3, beam_m=3, beam_kmax=4, descent_p=0.4),
 }
 
 
