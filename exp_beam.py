@@ -28,6 +28,10 @@ CONFIGS = {
     "k4_rw_all":   dict(beam=3, beam_m=3, beam_kmax=4, row_win=None),
     "dq":          dict(dq=True),                                        # Dirty-Queue 국소탐색
     "k4_dq":       dict(beam=3, beam_m=3, beam_kmax=4, dq=True),
+    "repass":      dict(repass=True),
+    "sbeam":       dict(beam=3, beam_m=3, beam_kmax=4, beam_T=0.002),
+    "kesc":        dict(kick_esc=True),
+    "repass_kesc": dict(repass=True, kick_esc=True),
 }
 
 

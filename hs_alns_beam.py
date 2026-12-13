@@ -1617,7 +1617,10 @@ DEFAULT_CFG = dict(kmax=None, reset=350, T0=0.01, ghost=1.0, segment=True, desce
                    workers=1,                           # 교수님 피드백 반영: 병렬 없이 순수 단일 프로세스 실행
                    ensemble=True, diff_order=False, hs_init=None,
                    beam=1, beam_m=3, beam_p=1.0, beam_kmax=99, beam_score="exact",   # [빔 복구] beam=1 이면 원본과 같음
-                   dq=False, dq_r=25.0,                                               # [Dirty-Queue 국소탐색] False 면 원본과 같음
+                   dq=False, dq_r=25.0,
+                   repass=False,                     # [복구 후 재통과] 파괴 그룹을 한 바퀴 다시 넣기
+                   beam_T=0.0,                       # [확률적 빔] >0 이면 상위 K 고정 대신 exp(-Δ/(beam_T·값)) 확률로 남김
+                   kick_esc=False,                   # [단계적 kick] 재출발이 연속 실패하면 kick 비율 0.5 → 0.7 로 키움                                               # [Dirty-Queue 국소탐색] False 면 원본과 같음
                    )
 
 
@@ -2016,6 +2019,7 @@ class Solver:
         t_total = max(1e-3, self.deadline - self._reserve - t_begin)
         it = 0
         last_imp = 0
+        n_fail, best_at_reset = 0, float("inf")
         while self.time_left() > self._reserve:
             now = time.perf_counter()
             it += 1
@@ -2089,7 +2093,10 @@ class Solver:
             used[op] += 1
             if not ok:
                 continue
-            nv = new.total()
+            if cfg["repass"] and len(S) >= 2:          # [복구 후 재통과] 먼저 넣은 그룹이 나중 그룹을 보고 다시 고름
+                new, nv = self.descent(new, groups=set(S), max_pass=1)
+            else:
+                nv = new.total()
             if nv < cur_val - 1e-9 and rng.random() < cfg["descent_p"]:
                 new, nv = self.descent(new, groups=set(S) | set(self._neighbors(S)), max_pass=2)
             if nv < self.best_val - 1e-9:
@@ -2107,9 +2114,15 @@ class Solver:
                 score[:] = 0; used[:] = 0
                 self.tau = 0.9 * self.tau + 0.1          # 증발 (하한 유지)
             if it - last_imp > cfg["reset"]:                   # 정체 → 최선해에서 재출발
+                if cfg["kick_esc"]:                            # [단계적 kick] 직전 재출발 뒤 최선이 안 바뀌었으면 단계 상승
+                    n_fail = n_fail + 1 if self.best_val >= best_at_reset - 1e-9 else 0
+                    best_at_reset = self.best_val
+                    kfrac = [cfg["kick"], 0.5, 0.7][min(n_fail, 2)]
+                else:
+                    kfrac = cfg["kick"]
                 cur, cur_val = self.best.copy(), self.best_val
                 if cfg["kick"] > 0:                            # [12/01 실험] 최선해를 크게 흔든 뒤 출발 (같은 골짜기 반복 방지)
-                    kk = max(2, min(G - 1, math.ceil(cfg["kick"] * G)))
+                    kk = max(2, min(G - 1, math.ceil(kfrac * G)))
                     kick = self.best.copy()
                     S = self.destroy_set(kick, kk, rng.randrange(5 if cfg["segment"] else 4))
                     for g in S:
@@ -2156,6 +2169,11 @@ class Solver:
             if not children:
                 return None
             children.sort(key=lambda z: z[0])
+            if cfg["beam_T"] > 0 and len(children) > K:   # [확률적 빔] 1등은 고정, 나머지는 exp(-Δ/T) 가중 무작위 순서
+                Tb = cfg["beam_T"] * max(1.0, abs(children[0][0]))
+                rest = children[1:]
+                keys = [-math.log(max(self.rng.random(), 1e-300)) / math.exp(-(z[0] - children[0][0]) / Tb) for z in rest]
+                children = [children[0]] + [z for _, z in sorted(zip(keys, rest), key=lambda q: q[0])]
             nxt, seen = [], set()
             for sc, b, t, c, pos in children:  # 같은 자리 중복 제거 후 상위 K 개만 복사
                 key = (id(b), t, round(c, 6), round(pos[0], 6))
