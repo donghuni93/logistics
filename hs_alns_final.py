@@ -4,7 +4,9 @@ Project 2 : 기둥이 있는 공장의 개별 설비 배치 — 9조 최종 솔�
 실행 (터미널):   python hs_alns_final.py Project2_data.txt --out result.csv --time 55
 실행 (노트북):   import hs_alns_final as hs;  hs.main("Project2_data.txt", "result.csv", 55)
 필요 패키지: numpy (필수), scipy (있으면 마지막 LP 마무리에 사용, 없으면 자동으로 건너뜀), numba (있으면 가속, 없으면 순수 Python)
-시간: --time 은 main 호출부터 result.csv 저장·재검사까지의 전체 시간 한도 (기본 55초, 제한 60초 대비 여유). 단일 프로세스.
+시간: --time 은 'import + main 호출부터 result.csv 저장·재검사까지' 의 전체 한도 (기본 55초, 제한 60초 대비 여유). 단일 프로세스.
+      Numba 컴파일 결과는 __pycache__ 에 캐시(cache=True)된다. 처음 1회만 컴파일(≈25초)하고, 이후 import 는 ≈1초.
+      처음 컴파일은 `python hs_alns_final.py --compile-only` 로 미리 해 두면 된다 (측정 시간에서 제외되는 준비 단계).
 출처: 팀 실험 ⑧ (강종훈 노트북, 분기한정 재삽입 + ALNS) 을 바탕으로 Harmonic-Spectral 초기 배치·kick/blink·Numba 가속·LP 마무리를 더함.
 
 방법 요약
@@ -33,6 +35,8 @@ import math
 import os
 import random
 import time
+
+_T_IMPORT0 = time.perf_counter()   # 모듈 import 시작 시각 (numpy·numba import + 캐시 로드/JIT 워밍업 비용 측정용)
 
 import numpy as np
 
@@ -2371,12 +2375,20 @@ def read_rows(path):
     return rows
 
 
-def main(data_path="Project2_data.txt", out_path="result.csv", time_limit=55.0, seed=0, log=True, cfg=None):
-    """txt 를 읽어 풀고 result.csv 를 쓴 뒤, 저장한 파일을 다시 읽어 검사한다 (단일 프로세스)."""
+# import 에 든 시간 (numba 캐시 적중 시 ≈ 0.8초, 캐시가 없어 처음 컴파일하면 ≈ 25초).
+# 조교 규칙: '처음 컴파일(라이브러리 준비)' 은 제외, 'import 시간' 은 포함 → main 의 예산에서 이 시간을 미리 뺀다.
+IMPORT_COST = time.perf_counter() - _T_IMPORT0
+
+
+def main(data_path="Project2_data.txt", out_path="result.csv", time_limit=55.0, seed=0, log=True, cfg=None,
+         count_import=True):
+    """txt 를 읽어 풀고 result.csv 를 쓴 뒤, 저장한 파일을 다시 읽어 검사한다 (단일 프로세스).
+    count_import=True (기본): time_limit 안에 import 시간(IMPORT_COST)도 포함 → import + main 전체가 time_limit 이내."""
     global T0
     T0 = time.perf_counter()                 # 시간 측정 시작 = main 호출 시점 (데이터 읽기 포함)
+    budget = time_limit - (IMPORT_COST if count_import else 0.0)
     inst = Instance(load_data(data_path))
-    best, val = Solver(inst, max(T0 + time_limit, time.perf_counter() + 2.0), seed=seed, log=log, cfg=cfg).run()
+    best, val = Solver(inst, max(T0 + budget, time.perf_counter() + 2.0), seed=seed, log=log, cfg=cfg).run()
     # 저장한 파일을 다시 읽어 독립 검사 (반올림 포함). 평소엔 4자리.
     # [12/12 안전망] 설비 크기가 소수 4자리 이상인 데이터는 4자리 반올림만으로 간격이 깨질 수 있다 →
     # 위반이 나오면 6자리, 8자리로 다시 써서 위반 0 인 가장 짧은 자릿수를 남긴다.
@@ -2422,10 +2434,17 @@ def solve(d, time_limit, seed=0, cfg=None):
 if __name__ == "__main__":
     import argparse
     _ap = argparse.ArgumentParser(description="HS-ALNS (K3) 설비 배치 풀이: txt 를 읽어 result.csv 를 쓴다 (단일 프로세스)")
-    _ap.add_argument("data", help="입력 txt 경로 (예: Project2_data_15groups.txt)")
+    _ap.add_argument("data", nargs="?", help="입력 txt 경로 (예: Project2_data_15groups.txt)")
     _ap.add_argument("--out", default="result.csv", help="출력 CSV 경로 (기본 result.csv)")
     _ap.add_argument("--time", type=float, default=55.0, help="시간 예산 초, main 호출 시점부터 (기본 55)")
     _ap.add_argument("--seed", type=int, default=0, help="난수 시드 (기본 0)")
     _ap.add_argument("--quiet", action="store_true", help="진행 기록을 출력하지 않음")
+    _ap.add_argument("--compile-only", action="store_true",
+                     help="Numba 캐시만 만들고 종료 (처음 1회 컴파일용; 이후 실행은 캐시를 읽어 import ≈ 1초)")
     _a = _ap.parse_args()
+    if not _a.compile_only and not _a.data:
+        _ap.error("data 경로가 필요합니다 (캐시만 만들려면 --compile-only)")
+    if _a.compile_only:
+        print(f"Numba 캐시 준비 완료 (import {IMPORT_COST:.2f}초, numba={'사용' if HAVE_NUMBA else '없음'})")
+        raise SystemExit(0)
     main(_a.data, _a.out, time_limit=_a.time, seed=_a.seed, log=not _a.quiet)
